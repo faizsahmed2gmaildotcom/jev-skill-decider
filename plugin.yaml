@@ -1,0 +1,37 @@
+name: skill-decider
+version: 0.1.0
+description: "Rank this profile's skills against a request (top_skills) and maintain the summaries it ranks (set_skills)."
+author: faizsahmed
+kind: standalone
+platforms:
+  - linux
+provides_tools:
+  - top_skills
+  - set_skills
+python_dependencies:
+  - "matplotlib>=3.7,<4"
+config_schema:
+  protocol:
+    type: str
+    default: "systemone"
+    description: "decide (LAN AutoTrust) or systemone (TypeSafe cloud)"
+  endpoint:
+    type: str
+    default: ""
+    description: "Override the protocol's default endpoint"
+  model:
+    type: str
+    default: "jev-latest"
+    description: "Model alias or pinned version for the systemone protocol"
+  api_key:
+    type: secret
+    default: ""
+    description: "TypeSafe cloud API key (required for systemone)"
+  autotrust_api_key:
+    type: secret
+    default: ""
+    description: "Optional bearer key for the LAN decide endpoint"
+  timeout_s:
+    type: float
+    default: 120
+    description: "Seconds to wait for one decision"

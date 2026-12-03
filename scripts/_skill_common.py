@@ -18,6 +18,20 @@ except ImportError:  # pragma: no cover - packaging guard
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = SKILL_ROOT / ".env"
+_ENV_FILE = ENV_PATH
+
+# Plugin mode injects these; the CLI path keeps reading env/.env so the existing
+# selftest and maintenance commands behave exactly as before.
+_SETTINGS: dict = {}
+_DATA_DIR: Path | None = None
+_SETTING_KEYS = {
+    "SYSTEM_ONE_PROTOCOL": "protocol",
+    "SYSTEM_ONE_ENDPOINT": "endpoint",
+    "SYSTEM_ONE_API_KEY": "api_key",
+    "AUTOTRUST_API_KEY": "autotrust_api_key",
+    "SYSTEM_ONE_MODEL": "model",
+    "SYSTEM_ONE_TIMEOUT_S": "timeout_s",
+}
 
 # Two inference backends, selected explicitly by SYSTEM_ONE_PROTOCOL. No URL sniffing:
 # new APIs appear constantly and a host heuristic fails silently when one moves.
@@ -31,8 +45,30 @@ MAX_WORDS = 500
 
 
 def hermes_home() -> Path:
-    """Active profile home: HERMES_HOME when set, else the default profile."""
-    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
+    """Active profile home. In Hermes, ``get_hermes_home()`` is ContextVar-aware; the CLI
+    fallback reads HERMES_HOME so the wrapper keeps working outside the host process."""
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home()).expanduser()
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
+
+
+def configure(**settings) -> None:
+    """Plugin-supplied backend settings; empty values fall through to env/.env."""
+    for key, value in settings.items():
+        if value is not None:
+            _SETTINGS[key] = value
+
+
+def set_data_dir(path) -> None:
+    """Profile-scoped state directory (``plugin_data_dir``); ``None`` restores HERMES_HOME."""
+    global _DATA_DIR
+    _DATA_DIR = Path(path).expanduser() if path is not None else None
+
+
+def data_dir() -> Path:
+    return _DATA_DIR if _DATA_DIR is not None else hermes_home()
 
 
 def skills_root() -> Path:
@@ -40,27 +76,46 @@ def skills_root() -> Path:
 
 
 def summaries_path() -> Path:
-    return hermes_home() / "skill-summaries.json"
+    return data_dir() / "skill-summaries.json"
 
 
 def hashes_path() -> Path:
-    return hermes_home() / "skill-summaries.hashes.json"
+    return data_dir() / "skill-summaries.hashes.json"
+
+
+def results_root() -> Path:
+    override = os.environ.get("SKILL_DECIDER_RESULTS_DIR")
+    if override:
+        return Path(override).expanduser()
+    return data_dir() / "results"
+
+
+def set_env_file(path) -> None:
+    """Disable or relocate the CLI ``.env`` fallback; the plugin configures settings directly."""
+    global _ENV_FILE
+    _ENV_FILE = Path(path).expanduser() if path is not None else None
 
 
 def _env_file() -> dict:
     values = {}
-    if ENV_PATH.is_file():
-        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip().strip("'\"")
+    if _ENV_FILE is None or not _ENV_FILE.is_file():
+        return values
+    for line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("'\"")
     return values
 
 
 def _value(name: str) -> str:
-    """Process environment wins, including an explicit empty value that clears `.env`."""
+    """Plugin settings first, then process environment, then `.env`."""
+    key = _SETTING_KEYS.get(name)
+    if key:
+        value = _SETTINGS.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
     if name in os.environ:
         return os.environ[name]
     return _env_file().get(name, "")
@@ -136,21 +191,33 @@ def disabled_names() -> set:
 
 
 def _frontmatter_name(skill_file: Path):
+    meta = frontmatter(skill_file)
+    name = meta.get("name") if meta else None
+    return str(name).strip() or None
+
+
+def frontmatter(skill_file: Path) -> dict:
+    """Parsed YAML frontmatter, or {} when absent/unreadable."""
     try:
         text = skill_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return {}
     if not text.startswith("---"):
-        return None
+        return {}
     end = text.find("\n---", 3)
     if end < 0:
-        return None
+        return {}
     try:
         meta = yaml.safe_load(text[3:end]) or {}
     except yaml.YAMLError:
-        return None
-    name = meta.get("name") if isinstance(meta, dict) else None
-    return str(name).strip() or None
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def frontmatter_description(skill_file: Path) -> str:
+    """The skill's own ``description`` field, whitespace-normalised."""
+    value = frontmatter(skill_file).get("description")
+    return " ".join(str(value).split()) if value else ""
 
 
 def sha256_file(path: Path) -> str:
