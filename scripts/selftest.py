@@ -82,12 +82,11 @@ class Stub(BaseHTTPRequestHandler):
 
 
 def run(script, *args, home, stdin=None, env=None):
-    # Process environment wins over the skill's .env, so the test pins every setting the
-    # real .env could otherwise leak in (including the live API key).
+    # Secrets come from Hermes' .env names; the process env wins there, so pin them or a real
+    # profile key would leak into these checks.
     base = {
-        "SYSTEM_ONE_PROTOCOL": "decide",
-        "SYSTEM_ONE_API_KEY": "",
-        "AUTOTRUST_API_KEY": "",
+        "SKILL_DECIDER_API_KEY": "",
+        "SKILL_DECIDER_AUTOTRUST_API_KEY": "",
         "SKILL_DECIDER_RESULTS_DIR": str(home / "results"),
     }
     full_env = dict(os.environ)
@@ -96,6 +95,15 @@ def run(script, *args, home, stdin=None, env=None):
     full_env["HERMES_HOME"] = str(home)
     return subprocess.run([sys.executable, str(HERE / script), *args],
                           env=full_env, input=stdin, capture_output=True, text=True)
+
+
+def configure(home, protocol="decide", endpoint="", disabled=("beta",), **extra):
+    """Write the profile's native plugin settings: plugins.entries.skill-decider.settings."""
+    settings = {"protocol": protocol, "endpoint": endpoint, "timeout_s": 120, **extra}
+    lines = ["skills:", "  disabled:", *[f"    - {name}" for name in disabled]]
+    lines += ["plugins:", "  entries:", "    skill-decider:", "      settings:"]
+    lines += [f"        {key}: {json.dumps(value)}" for key, value in settings.items()]
+    (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def check(label, ok, detail=""):
@@ -125,9 +133,9 @@ def main():
         home = Path(tmp)
         write_skill(home, "alpha", "alpha")
         write_skill(home, "category/beta", "beta")
-        (home / "config.yaml").write_text("skills:\n  disabled:\n    - beta\n", encoding="utf-8")
+        configure(home, endpoint=endpoint)
 
-        result = run("skill-decider.py", "convert files", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "convert files", home=home)
         check("decider refuses on an unseeded corpus (exit 5)", result.returncode == 5, f"rc={result.returncode}")
         check("exit 5 writes no run directory", not (home / "results").exists())
 
@@ -162,7 +170,7 @@ def main():
         check("status reports 2/2 summarized", result.stdout.strip() == "2/2 summarized, 0 unsummarized, 0 stale",
               result.stdout)
 
-        result = run("skill-decider.py", "convert files", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "convert files", home=home)
         check("decider returns the enabled skill only",
               result.returncode == 0 and result.stdout.split() == ["alpha"],
               f"rc={result.returncode} out={result.stdout!r} err={result.stderr!r}")
@@ -185,13 +193,13 @@ def main():
         check("prompt.md records the query, protocol and request body",
               "convert files" in prompt and "protocol: decide" in prompt and '"kind": "choice"' in prompt,
               prompt[:300])
-        check("decide sends no bearer header when AUTOTRUST_API_KEY is blank", Stub.seen_auth is None,
+        check("decide sends no bearer header when SKILL_DECIDER_AUTOTRUST_API_KEY is blank", Stub.seen_auth is None,
               str(Stub.seen_auth))
 
         # Editing SKILL.md invalidates its summary.
         write_skill(home, "alpha", "alpha")
         (home / "skills/alpha/SKILL.md").write_text("---\nname: alpha\ndescription: edited\n---\n\nChanged.\n", encoding="utf-8")
-        result = run("skill-decider.py", "convert files", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "convert files", home=home)
         check("decider refuses after a skill edit (exit 5)", result.returncode == 5, f"rc={result.returncode}")
         result = run("skill-summarizer.py", "--fetch-next", home=home)
         check("fetch-next re-queues the stale skill", result.stdout.strip() == "alpha", result.stdout)
@@ -203,11 +211,11 @@ def main():
         check("status counts the unsummarized skill",
               result.stdout.strip() == "1/2 summarized, 1 unsummarized, 0 stale", result.stdout)
 
-        result = run("skill-decider.py", "convert files", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "convert files", home=home)
         check("decider refuses on an incomplete corpus (exit 5)", result.returncode == 5)
 
         run("skill-summarizer.py", "--save", "alpha", home=home, stdin=GOOD)
-        result = run("skill-decider.py", "nomatch query", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "nomatch query", home=home)
         check("candidates below the floor exit 4", result.returncode == 4,
               f"rc={result.returncode} out={result.stdout!r}")
 
@@ -217,27 +225,23 @@ def main():
         check("exit-4 csv keeps every option at its raw probability",
               len(rows) == 3 and {r[2] for r in rows[1:]} == {"0.04"}, f"{rows}")
 
-        result = run("skill-decider.py", "edge query", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "edge query", home=home)
         check("a candidate exactly on the threshold is returned", result.returncode == 0
               and "alpha" in result.stdout.split(),
               f"rc={result.returncode} out={result.stdout!r}")
 
-        result = run("skill-decider.py", "nonewins query", home=home, env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "nonewins query", home=home)
         check("none reaches the caller when it clears the filters",
               result.returncode == 0 and result.stdout.split()[0] == "none",
               f"rc={result.returncode} out={result.stdout!r}")
 
-        result = run("skill-decider.py", "convert files", "-n", "3", "--threshold", "0.9", home=home,
-                     env={"SYSTEM_ONE_ENDPOINT": endpoint})
+        result = run("skill-decider.py", "convert files", "-n", "3", "--threshold", "0.9", home=home)
         check("threshold above every probability exits 4", result.returncode == 4, f"rc={result.returncode}")
 
         # System One protocol: different URL, Bearer auth, named questions, answers shape.
         systemone_endpoint = f"http://127.0.0.1:{server.server_port}/v1/systemone"
-        result = run("skill-decider.py", "convert files", home=home, env={
-            "SYSTEM_ONE_PROTOCOL": "systemone",
-            "SYSTEM_ONE_ENDPOINT": systemone_endpoint,
-            "SYSTEM_ONE_API_KEY": "test-key",
-        })
+        configure(home, protocol="systemone", endpoint=systemone_endpoint)
+        result = run("skill-decider.py", "convert files", home=home, env={"SKILL_DECIDER_API_KEY": "test-key"})
         check("systemone returns the enabled skill",
               result.returncode == 0 and result.stdout.split() == ["alpha"],
               f"rc={result.returncode} out={result.stdout!r} err={result.stderr!r}")
@@ -257,18 +261,15 @@ def main():
               [r[0] for r in read_rows(run_dir / "results.csv")[1:]] == ["alpha", "none"])
 
         before = len(sorted(results_root.iterdir()))
-        result = run("skill-decider.py", "convert files", home=home, env={
-            "SYSTEM_ONE_PROTOCOL": "systemone",
-            "SYSTEM_ONE_ENDPOINT": systemone_endpoint,
-            "SYSTEM_ONE_API_KEY": "",
-        })
+        result = run("skill-decider.py", "convert files", home=home)
         check("systemone without a key exits 1 and writes nothing",
-              result.returncode == 1 and "SYSTEM_ONE_API_KEY" in result.stderr
+              result.returncode == 1 and "SKILL_DECIDER_API_KEY" in result.stderr
               and len(sorted(results_root.iterdir())) == before,
               f"rc={result.returncode} err={result.stderr!r}")
 
-        result = run("skill-decider.py", "convert files", home=home, env={"SYSTEM_ONE_PROTOCOL": "nope"})
-        check("unknown protocol exits 1", result.returncode == 1 and "SYSTEM_ONE_PROTOCOL" in result.stderr,
+        configure(home, protocol="nope")
+        result = run("skill-decider.py", "convert files", home=home)
+        check("unknown protocol exits 1", result.returncode == 1 and "protocol" in result.stderr,
               f"rc={result.returncode} err={result.stderr!r}")
 
     server.shutdown()

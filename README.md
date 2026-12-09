@@ -15,7 +15,9 @@ ranking uses. Native Hermes plugin with two tools.
 
 ## Configuration
 
-Settings live under the profile's `config.yaml`; no `.env` is read by the plugin.
+Settings live in Hermes' native plugin storage; the plugin keeps no settings file of its own.
+
+Non-secret values go under `plugins.entries.skill-decider.settings` in the profile's `config.yaml`:
 
 ```yaml
 plugins:
@@ -25,10 +27,14 @@ plugins:
         protocol: systemone          # or "decide" for the LAN AutoTrust endpoint
         endpoint: https://api.typesafe.ai/v1/systemone
         model: jev-latest
-        api_key: "..."               # systemone; omitted -> top_skills is not exposed
-        autotrust_api_key: ""        # optional for decide
         timeout_s: 120
 ```
+
+Secrets go to the profile's `.env` as `SKILL_DECIDER_API_KEY` (required for `systemone`) and
+`SKILL_DECIDER_AUTOTRUST_API_KEY` (optional for `decide`). `hermes plugins config skill-decider`
+writes both surfaces, so the plugin needs no environment file of its own. The CLI wrappers read
+the same places: they re-exec under Hermes' interpreter (newest install under `~/.hermes/installs`)
+and exit with an explanation when Hermes is not installed.
 
 `top_skills` is only exposed when the skills directory exists and the selected backend is
 configured; otherwise the system prompt falls back to the normal skills index.
@@ -44,15 +50,16 @@ There is no migration from the old skill's files.
 ```bash
 hermes plugins doctor . --ci
 hermes plugins validate .
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v   # with Hermes' python: the tests import hermes_cli
 ```
 
 The CLI wrappers `scripts/skill-decider.py` and `scripts/skill-summarizer.py` remain for
-maintenance and the ported 38-check `scripts/selftest.py`.
+maintenance and the ported 38-check `scripts/selftest.py`; they re-exec under Hermes' interpreter,
+so any python can start them.
 
 ## Design record
 
-- `docs/adr/` — per-profile summaries; hard probability threshold.
+- `docs/adr/` — per-profile summaries; hard probability threshold; Hermes-native plugin settings.
 - `references/system-one-api.md` — the two backends and their wire shapes.
 - `references/eval-batches.md` — how the real-query batches were collected.
 - Planning record: `JEV-DISTRIBUTION-FINDINGS.md` in the working tree.

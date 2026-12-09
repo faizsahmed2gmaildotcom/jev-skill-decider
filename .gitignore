@@ -1,8 +1,6 @@
 # Per-profile state, written next to HERMES_HOME (gitignored in case HERMES_HOME points here).
 skill-summaries.json
 skill-summaries.hashes.json
-# Endpoint config; copy .env.example instead.
-.env
 # Per-call evidence: one directory per decision (distribution.png, results.csv, prompt.md).
 scripts/results/
 __pycache__/

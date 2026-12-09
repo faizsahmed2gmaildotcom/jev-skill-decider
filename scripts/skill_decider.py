@@ -61,7 +61,7 @@ def _post(payload: dict, protocol: str) -> dict:
     if protocol == "systemone":
         key = common.systemone_api_key()
         if not key:
-            raise DeciderError("SYSTEM_ONE_API_KEY is not set (required when SYSTEM_ONE_PROTOCOL=systemone)", 1)
+            raise DeciderError("SKILL_DECIDER_API_KEY is not set (required when protocol=systemone)", 1)
         headers["Authorization"] = f"Bearer {key}"
     else:
         key = common.autotrust_api_key()
@@ -76,7 +76,7 @@ def _post(payload: dict, protocol: str) -> dict:
         if exc.code == 401:
             raise DeciderError(
                 f"Jev returned HTTP 401 for protocol {protocol!r}; check the API key "
-                f"(SYSTEM_ONE_API_KEY or AUTOTRUST_API_KEY): {detail}", 1)
+                f"(SKILL_DECIDER_API_KEY or SKILL_DECIDER_AUTOTRUST_API_KEY): {detail}", 1)
         if "max_tokens_exceeded" in detail:
             raise DeciderError(
                 "the request exceeds the model's per-question context limit; shorten "

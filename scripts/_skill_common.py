@@ -17,23 +17,15 @@ except ImportError:  # pragma: no cover - packaging guard
     raise SystemExit("PyYAML is required: pip install pyyaml")
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
-ENV_PATH = SKILL_ROOT / ".env"
-_ENV_FILE = ENV_PATH
 
-# Plugin mode injects these; the CLI path keeps reading env/.env so the existing
-# selftest and maintenance commands behave exactly as before.
+# Settings come from Hermes' own plugin storage: non-secret values under
+# plugins.entries.skill-decider.settings, secrets in the profile's .env as the SKILL_DECIDER_*
+# names `hermes plugins config` writes (read back through hermes_cli.config.get_env_value).
+# No .env of this plugin's own is read.
 _SETTINGS: dict = {}
 _DATA_DIR: Path | None = None
-_SETTING_KEYS = {
-    "SYSTEM_ONE_PROTOCOL": "protocol",
-    "SYSTEM_ONE_ENDPOINT": "endpoint",
-    "SYSTEM_ONE_API_KEY": "api_key",
-    "AUTOTRUST_API_KEY": "autotrust_api_key",
-    "SYSTEM_ONE_MODEL": "model",
-    "SYSTEM_ONE_TIMEOUT_S": "timeout_s",
-}
 
-# Two inference backends, selected explicitly by SYSTEM_ONE_PROTOCOL. No URL sniffing:
+# Two inference backends, selected explicitly by the protocol setting. No URL sniffing:
 # new APIs appear constantly and a host heuristic fails silently when one moves.
 PROTOCOLS = {
     "decide": "http://192.168.1.42:8000/v1/decide",
@@ -55,10 +47,51 @@ def hermes_home() -> Path:
 
 
 def configure(**settings) -> None:
-    """Plugin-supplied backend settings; empty values fall through to env/.env."""
+    """Hermes-supplied settings (from plugins.entries plus the .env secrets); empty falls through."""
     for key, value in settings.items():
         if value is not None:
             _SETTINGS[key] = value
+
+
+def hermes_python() -> Path | None:
+    """Interpreter of the newest Hermes install beside this profile or under ~/.hermes, or None."""
+    roots = [hermes_home() / "installs", Path.home() / ".hermes" / "installs"]
+    candidates = [path for root in roots for path in
+                  (*root.glob("*/environments/*/venv/bin/python3"), *root.glob("*/venv/bin/python3"))]
+    try:
+        return max(candidates, key=lambda path: path.stat().st_mtime)
+    except (OSError, ValueError):
+        return None
+
+
+def ensure_hermes() -> None:
+    """Re-exec under Hermes' interpreter when this one cannot import Hermes; exit with the reason."""
+    try:
+        import hermes_cli.config  # noqa: F401
+        return
+    except ImportError:
+        pass
+    interpreter = hermes_python()
+    if interpreter is not None and interpreter.resolve() != Path(sys.executable).resolve():
+        os.execv(str(interpreter), [str(interpreter), *sys.argv])
+    raise SystemExit(
+        "skill-decider needs Hermes: this interpreter cannot import hermes_cli"
+        + (f" ({interpreter})" if interpreter else "")
+        + ". Run it with Hermes' python, or install Hermes (`hermes setup`)."
+    )
+
+
+def plugin_settings() -> dict:
+    """plugins.entries.skill-decider.settings plus the profile's SKILL_DECIDER_* .env secrets."""
+    from hermes_cli.config import get_env_value, load_config
+    config = load_config() or {}
+    entries = ((config.get("plugins") or {}).get("entries") or {}) if isinstance(config, dict) else {}
+    entry = (entries or {}).get("skill-decider") or (entries or {}).get("skill_decider") or {}
+    settings = entry.get("settings") if isinstance(entry, dict) else None
+    values = dict(settings) if isinstance(settings, dict) else {}
+    values["api_key"] = get_env_value("SKILL_DECIDER_API_KEY") or ""
+    values["autotrust_api_key"] = get_env_value("SKILL_DECIDER_AUTOTRUST_API_KEY") or ""
+    return values
 
 
 def set_data_dir(path) -> None:
@@ -90,64 +123,41 @@ def results_root() -> Path:
     return data_dir() / "results"
 
 
-def set_env_file(path) -> None:
-    """Disable or relocate the CLI ``.env`` fallback; the plugin configures settings directly."""
-    global _ENV_FILE
-    _ENV_FILE = Path(path).expanduser() if path is not None else None
-
-
-def _env_file() -> dict:
-    values = {}
-    if _ENV_FILE is None or not _ENV_FILE.is_file():
-        return values
-    for line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip("'\"")
-    return values
-
-
 def _value(name: str) -> str:
-    """Plugin settings first, then process environment, then `.env`."""
-    key = _SETTING_KEYS.get(name)
-    if key:
-        value = _SETTINGS.get(key)
-        if value is not None and str(value).strip():
-            return str(value).strip()
-    if name in os.environ:
-        return os.environ[name]
-    return _env_file().get(name, "")
+    """Configured setting, then Hermes' stored value for it (the plugin entry or its .env secret)."""
+    value = _SETTINGS.get(name)
+    if not (value is not None and str(value).strip()):
+        value = plugin_settings().get(name)
+    return str(value).strip() if value is not None else ""
 
 
 def protocol() -> str:
-    """SYSTEM_ONE_PROTOCOL, defaulting to the LAN decide endpoint."""
-    value = (_value("SYSTEM_ONE_PROTOCOL") or "decide").strip().lower()
+    """The protocol setting, defaulting to the TypeSafe cloud backend."""
+    value = (_value("protocol") or "systemone").lower()
     if value not in PROTOCOLS:
-        raise SystemExit(f"unknown SYSTEM_ONE_PROTOCOL {value!r}; expected one of: {', '.join(sorted(PROTOCOLS))}")
+        raise SystemExit(f"unknown protocol {value!r}; expected one of: {', '.join(sorted(PROTOCOLS))}")
     return value
 
 
 def endpoint() -> str:
-    return _value("SYSTEM_ONE_ENDPOINT").strip() or PROTOCOLS[protocol()]
+    return _value("endpoint") or PROTOCOLS[protocol()]
 
 
 def systemone_api_key() -> str:
-    return _value("SYSTEM_ONE_API_KEY").strip()
+    return _value("api_key")
 
 
 def autotrust_api_key() -> str:
     """Optional: the LAN endpoint may be keyless, so this stays blank unless set."""
-    return _value("AUTOTRUST_API_KEY").strip()
+    return _value("autotrust_api_key")
 
 
 def model() -> str:
-    return _value("SYSTEM_ONE_MODEL").strip() or "jev-latest"
+    return _value("model") or "jev-latest"
 
 
 def timeout_s() -> float:
-    raw = _value("SYSTEM_ONE_TIMEOUT_S").strip()
+    raw = _value("timeout_s")
     try:
         return float(raw) if raw else DEFAULT_TIMEOUT_S
     except ValueError:

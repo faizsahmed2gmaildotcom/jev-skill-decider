@@ -19,18 +19,12 @@ _PROTOCOLS = {"decide", "systemone"}
 
 
 def _settings() -> dict:
+    """Hermes-native settings: plugins.entries.skill-decider.settings plus the .env secrets."""
     if _FORCE_SETTINGS is not None:
         return dict(_FORCE_SETTINGS)
-    values = {}
     try:
-        from hermes_cli.config import load_config
-        config = load_config() or {}
-        plugins = config.get("plugins") if isinstance(config, dict) else None
-        entries = (plugins or {}).get("entries") if isinstance(plugins, dict) else None
-        entry = (entries or {}).get("skill-decider") or (entries or {}).get("skill_decider") or {}
-        settings = entry.get("settings") if isinstance(entry, dict) else None
-        values = settings if isinstance(settings, dict) else {}
-    except Exception:
+        values = common.plugin_settings()
+    except (Exception, SystemExit):
         values = {}
     protocol = str(values.get("protocol") or "systemone").strip().lower()
     if protocol not in _PROTOCOLS:
@@ -56,7 +50,6 @@ def _prepare() -> dict:
     except Exception:
         pass  # CLI/test path keeps whatever data dir was set explicitly
     settings = _settings()
-    common.set_env_file(None)  # plugin config comes from config.yaml, never the old .env
     common.configure(**settings)
     return settings
 

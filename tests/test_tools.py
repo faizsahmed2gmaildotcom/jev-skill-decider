@@ -11,6 +11,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
@@ -163,6 +164,71 @@ class PluginToolsTest(unittest.TestCase):
         self.assertFalse(tools.check_available())
         tools._FORCE_SETTINGS = dict(tools._FORCE_SETTINGS, protocol="systemone", api_key="test")
         self.assertTrue(tools.check_available())
+
+
+class SettingsResolutionTest(unittest.TestCase):
+    """Settings come from Hermes' native plugin storage, never a plugin-local file."""
+
+    SECRETS = ("SKILL_DECIDER_API_KEY", "SKILL_DECIDER_AUTOTRUST_API_KEY", "SYSTEM_ONE_API_KEY")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self._old_home = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = str(self.home)
+        self._saved = dict(common._SETTINGS)
+        common._SETTINGS.clear()
+        self._popped = {name: os.environ.pop(name, None) for name in self.SECRETS}
+
+    def tearDown(self):
+        common._SETTINGS.clear()
+        common._SETTINGS.update(self._saved)
+        for name, value in self._popped.items():
+            if value is not None:
+                os.environ[name] = value
+        if self._old_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = self._old_home
+        self.tmp.cleanup()
+
+    def write_config(self, body: str = "skills:\n  disabled: []\n") -> None:
+        (self.home / "config.yaml").write_text(body, encoding="utf-8")
+
+    def test_settings_come_from_plugins_entries(self):
+        self.write_config(
+            "plugins:\n  entries:\n    skill-decider:\n      settings:\n"
+            "        protocol: decide\n        endpoint: http://127.0.0.1:9/v1/decide\n        model: pinned\n"
+        )
+        self.assertEqual(common.protocol(), "decide")
+        self.assertEqual(common.endpoint(), "http://127.0.0.1:9/v1/decide")
+        self.assertEqual(common.model(), "pinned")
+
+    def test_defaults_when_no_settings_are_stored(self):
+        self.write_config()
+        self.assertEqual(common.protocol(), "systemone")
+        self.assertEqual(common.endpoint(), common.PROTOCOLS["systemone"])
+        self.assertEqual(common.systemone_api_key(), "")
+
+    def test_secrets_come_from_the_profile_env_under_the_hermes_names(self):
+        self.write_config()
+        (self.home / ".env").write_text(
+            "SKILL_DECIDER_API_KEY=native-key\nSYSTEM_ONE_API_KEY=legacy-key\n", encoding="utf-8"
+        )
+        self.assertEqual(common.systemone_api_key(), "native-key")
+
+    def test_ensure_hermes_explains_a_missing_install(self):
+        with mock.patch.dict(sys.modules, {"hermes_cli": None, "hermes_cli.config": None}), \
+                mock.patch.object(common, "hermes_python", return_value=None):
+            with self.assertRaises(SystemExit) as raised:
+                common.ensure_hermes()
+        self.assertIn("Hermes", str(raised.exception))
+
+    def test_ensure_hermes_does_not_reexec_into_itself(self):
+        with mock.patch.dict(sys.modules, {"hermes_cli": None, "hermes_cli.config": None}), \
+                mock.patch.object(common, "hermes_python", return_value=Path(sys.executable)):
+            with self.assertRaises(SystemExit):
+                common.ensure_hermes()
 
 
 if __name__ == "__main__":

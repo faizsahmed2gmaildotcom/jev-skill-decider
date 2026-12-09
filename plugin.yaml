@@ -25,10 +25,12 @@ config_schema:
     description: "Model alias or pinned version for the systemone protocol"
   api_key:
     type: secret
+    env: SKILL_DECIDER_API_KEY
     default: ""
     description: "TypeSafe cloud API key (required for systemone)"
   autotrust_api_key:
     type: secret
+    env: SKILL_DECIDER_AUTOTRUST_API_KEY
     default: ""
     description: "Optional bearer key for the LAN decide endpoint"
   timeout_s:

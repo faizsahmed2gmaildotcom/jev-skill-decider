@@ -53,3 +53,8 @@ _Avoid_: prediction, suggestion
 The directory `HERMES_HOME` names for the active profile, holding its skills, config and
 summaries.
 _Avoid_: root, data dir
+
+**Plugin setting**:
+A configuration value the profile stores for this plugin: which backend to ask, where it lives,
+and the credential that unlocks it.
+_Avoid_: config, options, env

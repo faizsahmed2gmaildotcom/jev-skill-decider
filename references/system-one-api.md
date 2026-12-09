@@ -8,15 +8,17 @@ with the account's key. Use when adding or changing a decision backend for this 
 | | AutoTrust LAN | TypeSafe cloud |
 |---|---|---|
 | URL | `POST http://192.168.1.42:8000/v1/decide` | `POST https://api.typesafe.ai/v1/systemone` |
-| Auth | none (keyless) | `Authorization: Bearer <SYSTEM_ONE_API_KEY>` |
+| Auth | none (keyless) | `Authorization: Bearer <SKILL_DECIDER_API_KEY>` |
 | Body | `{kind:"choice", state, question, options, strategy:"single", thinking:"off"}` | `{model, state, questions:{skill:{type:"choice", instructions, criteria:{name: description|null}}}}` |
 | Response | `{options, probabilities}` index-aligned | `{model, answers:{skill:{type, choice, confidence, probabilities:{name: p}}}, usage}` |
 
-Pick the backend with an explicit protocol setting (`SYSTEM_ONE_PROTOCOL=decide|systemone`),
+Pick the backend with an explicit protocol setting (`protocol: decide|systemone` under
+`plugins.entries.skill-decider.settings`),
 not by inspecting the URL, host, or response shape: new providers appear continuously and a
 sniffing heuristic that guesses wrong does so silently. Each backend gets its own default
-endpoint and its own credential variable; the LAN header is sent only when its key is set, so
-the current keyless behaviour is preserved.
+endpoint and its own credential (`SKILL_DECIDER_API_KEY`, `SKILL_DECIDER_AUTOTRUST_API_KEY` in
+the profile's `.env`); the LAN header is sent only when its key is set, so the current keyless
+behaviour is preserved.
 
 ## Request details
 
